@@ -1,71 +1,93 @@
-// Boost X Daily entry program (Node 22, standard library only).
-//
-// Reads POSTS.json from MAKEFUN_BOT_DIR (default /bot), validates that it
-// names 1-4 distinct, well-formed X post addresses, and copies the file
-// byte-for-byte into MAKEFUN_OUTPUT_DIR (default /output), creating that
-// directory recursively when needed. Any problem is reported on stderr
-// with a "main.ts: " prefix and exits with code 1.
-
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 function fail(message: string): never {
-  process.stderr.write(`main.ts: ${message}\n`);
+  console.error(`main.ts: ${message}`);
   process.exit(1);
 }
 
-const botDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const sourcePath = join(botDir, "POSTS.json");
+const botDir = process.env.MAKEFUN_BOT_DIR?.trim() ? process.env.MAKEFUN_BOT_DIR : "/bot";
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR?.trim() ? process.env.MAKEFUN_OUTPUT_DIR : "/output";
+const inputPath = join(botDir, "POSTS.json");
+const outputPath = join(outputDir, "POSTS.json");
 
 let raw: Buffer;
 try {
-  raw = readFileSync(sourcePath);
-} catch {
-  fail(`cannot read POSTS.json in ${botDir}`);
+  raw = readFileSync(inputPath);
+} catch (error) {
+  fail(`cannot read POSTS.json from ${inputPath}: ${error instanceof Error ? error.message : String(error)}`);
 }
 
-if (raw.length === 0 || raw.toString("utf8").trim().length === 0) {
+const text = raw.toString("utf8");
+if (text.trim().length === 0) {
   fail("POSTS.json is empty");
 }
 
 let parsed: unknown;
 try {
-  parsed = JSON.parse(raw.toString("utf8"));
-} catch {
-  fail("POSTS.json is not valid JSON");
+  parsed = JSON.parse(text);
+} catch (error) {
+  fail(`POSTS.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
 }
 
 if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-  fail("POSTS.json must be a JSON object");
+  fail("POSTS.json must contain a JSON object");
 }
 
-const posts = (parsed as { posts?: unknown })?.posts;
-if (!Array.isArray(posts) || posts.length < 1 || posts.length > 4) {
-  fail("POSTS.json must hold a posts array with 1 to 4 addresses");
+const posts = (parsed as { posts?: unknown }).posts;
+if (!Array.isArray(posts)) {
+  fail("POSTS.json must contain a posts array");
+}
+if (posts.length < 1 || posts.length > 4) {
+  fail(`posts must contain between 1 and 4 addresses, got ${posts.length}`);
 }
 
-const addressPattern =
-  /^https:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/(?:[A-Za-z0-9_]{1,15}\/status|i\/web\/status)\/(\d+)(?:[?#].*)?$/;
+const allowedHosts = new Set([
+  "x.com",
+  "www.x.com",
+  "mobile.x.com",
+  "twitter.com",
+  "www.twitter.com",
+  "mobile.twitter.com",
+]);
 
-const seenIds = new Set<string>();
+const statusIdPattern = /^\/(?:[A-Za-z0-9_]{1,15}\/status|i\/web\/status)\/(\d+)\/?$/;
+const seenStatusIds = new Set<string>();
+
 for (const post of posts) {
-  if (typeof post !== "string") {
-    fail("every post address must be a string");
+  if (typeof post !== "string" || post.trim().length === 0) {
+    fail("each entry in posts must be a non-empty string");
   }
-  const match = addressPattern.exec(post.trim());
-  if (!match) {
-    fail(`not a valid X post address: ${post}`);
+
+  let url: URL;
+  try {
+    url = new URL(post);
+  } catch {
+    fail(`invalid X post address: ${post}`);
   }
-  if (seenIds.has(match[1])) {
-    fail(`duplicate post id: ${match[1]}`);
+
+  if (url.protocol !== "https:") {
+    fail(`X post address must use https: ${post}`);
   }
-  seenIds.add(match[1]);
+  if (!allowedHosts.has(url.hostname.toLowerCase())) {
+    fail(`X post address must be on x.com or twitter.com: ${post}`);
+  }
+
+  const match = statusIdPattern.exec(url.pathname);
+  if (match === null) {
+    fail(`X post address must end with /status/<digits>: ${post}`);
+  }
+
+  const statusId = match[1];
+  if (seenStatusIds.has(statusId)) {
+    fail(`duplicate status id in posts: ${statusId}`);
+  }
+  seenStatusIds.add(statusId);
 }
 
 try {
   mkdirSync(outputDir, { recursive: true });
-  writeFileSync(join(outputDir, "POSTS.json"), raw);
-} catch {
-  fail(`cannot write POSTS.json into ${outputDir}`);
+  writeFileSync(outputPath, raw);
+} catch (error) {
+  fail(`cannot write POSTS.json to ${outputPath}: ${error instanceof Error ? error.message : String(error)}`);
 }
